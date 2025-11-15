@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:file="http://www.mulesoft.org/schema/mule/file"
+    xmlns:http="http://www.mulesoft.org/schema/mule/http"
+    xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+    xmlns="http://www.mulesoft.org/schema/mule/core"
+    xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+        http://www.mulesoft.org/schema/mule/file http://www.mulesoft.org/schema/mule/file/current/mule-file.xsd">
+
+    <http:listener-config name="HTTP_Listener_config" host="0.0.0.0" port="8081" doc:name="HTTP Listener Config"/>
+    <file:config name="File_Config" workingDirectory="data" doc:name="File Config"/>
+
+    <flow name="items-collection-flow" doc:id="f-collection">
+        <http:listener config-ref="HTTP_Listener_config" path="/items" doc:name="Listener /items"/>
+        <choice doc:name="Method Router">
+            <when expression="#[attributes.method == 'GET']">
+                <flow-ref name="get-all-items-sub-flow" doc:name="List Items"/>
+            </when>
+            <when expression="#[attributes.method == 'POST']">
+                <flow-ref name="post-item-sub-flow" doc:name="Create Item"/>
+            </when>
+            <otherwise>
+                <raise-error type="HTTP:METHOD_NOT_ALLOWED" description="Method Not Allowed for /items"/>
+            </otherwise>
+        </choice>
+        
+        <error-handler>
+            <on-error-continue enableNotifications="true" logException="true">
+                <set-variable variableName="httpStatus" value="#[if (error.errorType.identifier == 'NOT_FOUND' or error.errorType.identifier == 'FILE_NOT_FOUND') 404 else if (error.errorType.identifier == 'METHOD_NOT_ALLOWED' or error.errorType.identifier == 'BAD_REQUEST' or error.errorType.namespace == 'EXPRESSION') 400 else 500]"/>
+                <set-payload value="#[output application/json --- { &quot;status&quot;: vars.httpStatus, &quot;message&quot;: error.description, &quot;details&quot;: error.detailedDescription default error.description }]" />
+                <http:response-builder statusCode="#[vars.httpStatus]"/>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+
+    <flow name="item-resource-flow" doc:id="f-resource">
+        <http:listener config-ref="HTTP_Listener_config" path="/items/{id}" doc:name="Listener /items/{id}"/>
+        <set-variable variableName="id" value="#[attributes.uriParams.id]" doc:name="Set Item ID"/>
+        <choice doc:name="Method Router">
+            <when expression="#[attributes.method == 'GET']">
+                <flow-ref name="get-item-by-id-sub-flow" doc:name="Read Item"/>
+            </when>
+            <when expression="#[attributes.method == 'PUT']">
+                <flow-ref name="put-item-by-id-sub-flow" doc:name="Update Item"/>
+            </when>
+            <when expression="#[attributes.method == 'DELETE']">
+                <flow-ref name="delete-item-by-id-sub-flow" doc:name="Delete Item"/>
+            </when>
+            <otherwise>
+                <raise-error type="HTTP:METHOD_NOT_ALLOWED" description="Method Not Allowed for /items/{id}"/>
+            </otherwise>
+        </choice>
+        
+        <error-handler>
+            <on-error-default enableNotifications="true" logException="true">
+                <set-variable variableName="httpStatus" value="#[if (error.errorType.identifier == 'NOT_FOUND' or error.errorType.identifier == 'FILE_NOT_FOUND') 404 else if (error.errorType.identifier == 'METHOD_NOT_ALLOWED' or error.errorType.identifier == 'BAD_REQUEST' or error.errorType.namespace == 'EXPRESSION') 400 else 500]"/>
+                <set-payload value="#[output application/json --- { &quot;status&quot;: vars.httpStatus, &quot;message&quot;: error.description, &quot;details&quot;: error.detailedDescription default error.description }]" />
+                <http:response-builder statusCode="#[vars.httpStatus]"/>
+            </on-error-default>
+        </error-handler>
+    </flow>
+
+    <sub-flow name="post-item-sub-flow" doc:id="sub-flow-post">
+        <set-variable variableName="itemId" value="#[uuid() as String]" doc:name="Generate UUID"/>
+        <ee:transform doc:name="Prepare Payload and Validate">
+            <ee:message>
+                <ee:set-payload><![CDATA[
+                    %dw 2.0
+                    output application/json
+                    // Simple validation: Ensure payload is a valid structure, otherwise fail with an expression error.
+                    ---
+                    if (payload is Object or payload is Array)
+                        {
+                            id: vars.itemId,
+                            data: payload
+                        }
+                    else
+                        fail("Invalid payload format. Must be a valid JSON object or array.")
+                ]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <file:write config-ref="File_Config" path="#[vars.itemId].json" doc:name="Write JSON File"/>
+        <set-payload value="#[output application/json --- { 'id': vars.itemId, 'message': 'Item created successfully' }]" doc:name="Set Response Payload"/>
+        <http:response-builder statusCode="201" doc:name="201 Created"/>
+    </sub-flow>
+    
+    <sub-flow name="get-all-items-sub-flow" doc:id="sub-flow-get-all">
+        <file:list config-ref="File_Config" path="/" doc:name="List All Files"/>
+        <ee:transform doc:name="Filter and Map File Names">
+            <ee:message>
+                <ee:set-payload><![CDATA[
+                    %dw 2.0
+                    output application/java
+                    ---
+                    // Filter out directories and only keep .json files
+                    payload filter ($.path endsWith ".json") map $.path
+                ]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <parallel-foreach doc:name="Parallel Read Files">
+            <file:read config-ref="File_Config" path="#[payload]" doc:name="Read File Content" outputMimeType="application/json"/>
+            <ee:transform doc:name="Extract Data Property">
+                <ee:message>
+                    <ee:set-payload><![CDATA[
+                        %dw 2.0
+                        output application/json
+                        ---
+                        // Extract the 'data' part of the stored JSON object
+                        payload.data
+                    ]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+        </parallel-foreach>
+        <ee:transform doc:name="Aggregate Results">
+            <ee:message>
+                <ee:set-payload><![CDATA[
+                    %dw 2.0
+                    output application/json
+                    ---
+                    // Combine all individual results from the parallel-for-each
+                    payload map $.payload
+                ]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <http:response-builder statusCode="200" doc:name="200 OK"/>
+    </sub-flow>
+    
+    <sub-flow name="get-item-by-id-sub-flow" doc:id="sub-flow-get-id">
+        <file:read config-ref="File_Config" path="#[vars.id].json" doc:name="Read File by ID" outputMimeType="application/json"/>
+        <ee:transform doc:name="Extract Data Property">
+            <ee:message>
+                <ee:set-payload><![CDATA[
+                    %dw 2.0
+                    output application/json
+                    ---
+                    payload.data
+                ]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        <http:response-builder statusCode="200" doc:name="200 OK"/>
+    </sub-flow>
+
+    <sub-flow name="put-item-by-id-sub-flow" doc:id="sub-flow-put">
+        <try doc:name="Check Existence" transactional="false">
+            <file:read config-ref="File_Config" path="#[vars.id].json" doc:name="Check File Exists" outputMimeType="application/json" target="originalContent"/>
+            <error-handler>
+                <on-error-propagate type="FILE:NOT_FOUND"/>
+            </error-handler>
+        </try>
+        
+        <ee:transform doc:name="Prepare Payload and Validate">
+            <ee:message>
+                <ee:set-payload><![CDATA[
+                    %dw 2.0
+                    output application/json
+                    ---
+                    if (payload is Object or payload is Array)
+                        {
+                            id: vars.id,
+                            data: payload
+                        }
+                    else
+                        fail("Invalid payload format. Must be a valid JSON object or array.")
+                ]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        
+        <file:write config-ref="File_Config" path="#[vars.id].json" mode="OVERWRITE" doc:name="Overwrite File"/>
+        
+        <set-payload value="#[output application/json --- { 'id': vars.id, 'message': 'Item updated successfully' }]" doc:name="Set Response Payload"/>
+        <http:response-builder statusCode="200" doc:name="200 OK"/>
+    </sub-flow>
+
+    <sub-flow name="delete-item-by-id-sub-flow" doc:id="sub-flow-delete">
+        <file:delete config-ref="File_Config" path="#[vars.id].json" doc:name="Delete File"/>
+        <set-payload value="#[output application/json --- { 'id': vars.id, 'message': 'Item deleted successfully' }]" doc:name="Set Response Payload"/>
+        <http:response-builder statusCode="204" doc:name="204 No Content"/>
+    </sub-flow>
+
+</mule>
