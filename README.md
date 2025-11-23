@@ -1,6 +1,3 @@
-# README.md - MuleSoft to PlantUML Flowchart Generator
-
-```markdown
 # 🎨 MuleSoft to PlantUML Flowchart Generator
 
 ![Java](https://img.shields.io/badge/Java-11+-orange.svg)

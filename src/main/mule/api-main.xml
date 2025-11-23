@@ -1,184 +1,267 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<mule xmlns:file="http://www.mulesoft.org/schema/mule/file"
-    xmlns:http="http://www.mulesoft.org/schema/mule/http"
-    xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
-    xmlns="http://www.mulesoft.org/schema/mule/core"
-    xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
-    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-    xsi:schemaLocation="
-        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
-        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
-        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
-        http://www.mulesoft.org/schema/mule/file http://www.mulesoft.org/schema/mule/file/current/mule-file.xsd">
-
-    <http:listener-config name="HTTP_Listener_config" host="0.0.0.0" port="8081" doc:name="HTTP Listener Config"/>
-    <file:config name="File_Config" workingDirectory="data" doc:name="File Config"/>
-
-    <flow name="items-collection-flow" doc:id="f-collection">
-        <http:listener config-ref="HTTP_Listener_config" path="/items" doc:name="Listener /items"/>
-        <choice doc:name="Method Router">
-            <when expression="#[attributes.method == 'GET']">
-                <flow-ref name="get-all-items-sub-flow" doc:name="List Items"/>
-            </when>
-            <when expression="#[attributes.method == 'POST']">
-                <flow-ref name="post-item-sub-flow" doc:name="Create Item"/>
-            </when>
-            <otherwise>
-                <raise-error type="HTTP:METHOD_NOT_ALLOWED" description="Method Not Allowed for /items"/>
-            </otherwise>
-        </choice>
-        
+<mule xmlns:db="http://www.mulesoft.org/schema/mule/db" xmlns="http://www.mulesoft.org/schema/mule/core" xmlns:apikit="http://www.mulesoft.org/schema/mule/mule-apikit" xmlns:doc="http://www.mulesoft.org/schema/mule/documentation" xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core" xmlns:http="http://www.mulesoft.org/schema/mule/http" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd http://www.mulesoft.org/schema/mule/mule-apikit http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd 
+http://www.mulesoft.org/schema/mule/db http://www.mulesoft.org/schema/mule/db/current/mule-db.xsd">
+    <http:listener-config name="customer-api-httpListenerConfig">
+        <http:listener-connection host="0.0.0.0" port="8081" />
+    </http:listener-config>
+    <apikit:config name="customer-api-config" api="customer-api.raml" outboundHeadersMapName="outboundHeaders" httpStatusVarName="httpStatus" />
+    <flow name="customer-api-main">
+        <http:listener config-ref="customer-api-httpListenerConfig" path="/api/*">
+            <http:response statusCode="#[vars.httpStatus default 200]">
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:response>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body>#[payload]</http:body>
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:error-response>
+        </http:listener>
+        <apikit:router config-ref="customer-api-config" />
         <error-handler>
-            <on-error-continue enableNotifications="true" logException="true">
-                <set-variable variableName="httpStatus" value="#[if (error.errorType.identifier == 'NOT_FOUND' or error.errorType.identifier == 'FILE_NOT_FOUND') 404 else if (error.errorType.identifier == 'METHOD_NOT_ALLOWED' or error.errorType.identifier == 'BAD_REQUEST' or error.errorType.namespace == 'EXPRESSION') 400 else 500]"/>
-                <set-payload value="#[output application/json --- { &quot;status&quot;: vars.httpStatus, &quot;message&quot;: error.description, &quot;details&quot;: error.detailedDescription default error.description }]" />
-                <http:response-builder statusCode="#[vars.httpStatus]"/>
-            </on-error-continue>
+            <on-error-propagate type="APIKIT:BAD_REQUEST">
+                <ee:transform doc:name="Transform Message">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{message: "Bad request"}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">400</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:NOT_FOUND">
+                <ee:transform doc:name="Transform Message">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{message: "Resource not found"}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">404</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:METHOD_NOT_ALLOWED">
+                <ee:transform doc:name="Transform Message">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{message: "Method not allowed"}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">405</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:NOT_ACCEPTABLE">
+                <ee:transform doc:name="Transform Message">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{message: "Not acceptable"}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">406</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:UNSUPPORTED_MEDIA_TYPE">
+                <ee:transform doc:name="Transform Message">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{message: "Unsupported media type"}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">415</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="APIKIT:NOT_IMPLEMENTED">
+                <ee:transform doc:name="Transform Message">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{message: "Not Implemented"}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus">501</ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </on-error-propagate>
         </error-handler>
     </flow>
-
-    <flow name="item-resource-flow" doc:id="f-resource">
-        <http:listener config-ref="HTTP_Listener_config" path="/items/{id}" doc:name="Listener /items/{id}"/>
-        <set-variable variableName="id" value="#[attributes.uriParams.id]" doc:name="Set Item ID"/>
-        <choice doc:name="Method Router">
-            <when expression="#[attributes.method == 'GET']">
-                <flow-ref name="get-item-by-id-sub-flow" doc:name="Read Item"/>
-            </when>
-            <when expression="#[attributes.method == 'PUT']">
-                <flow-ref name="put-item-by-id-sub-flow" doc:name="Update Item"/>
-            </when>
-            <when expression="#[attributes.method == 'DELETE']">
-                <flow-ref name="delete-item-by-id-sub-flow" doc:name="Delete Item"/>
-            </when>
-            <otherwise>
-                <raise-error type="HTTP:METHOD_NOT_ALLOWED" description="Method Not Allowed for /items/{id}"/>
-            </otherwise>
-        </choice>
-        
-        <error-handler>
-            <on-error-default enableNotifications="true" logException="true">
-                <set-variable variableName="httpStatus" value="#[if (error.errorType.identifier == 'NOT_FOUND' or error.errorType.identifier == 'FILE_NOT_FOUND') 404 else if (error.errorType.identifier == 'METHOD_NOT_ALLOWED' or error.errorType.identifier == 'BAD_REQUEST' or error.errorType.namespace == 'EXPRESSION') 400 else 500]"/>
-                <set-payload value="#[output application/json --- { &quot;status&quot;: vars.httpStatus, &quot;message&quot;: error.description, &quot;details&quot;: error.detailedDescription default error.description }]" />
-                <http:response-builder statusCode="#[vars.httpStatus]"/>
-            </on-error-default>
-        </error-handler>
+    <flow name="put:\customers\(id):application\json:customer-api-config">
+        <ee:transform doc:name="uri Param: id">
+            <ee:variables>
+                <ee:set-variable variableName="id">attributes.uriParams.'id'</ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+        <ee:transform doc:name="updateFragment" doc:id="ab23a055-00ed-48b6-b3d7-746c335906ab" >
+			<ee:message >
+			</ee:message>
+			<ee:variables >
+				<ee:set-variable variableName="updateFragment" ><![CDATA[%dw 2.0
+output application/java
+var editableIdentifiers = {
+	first_name: payload.firstName,
+	last_name: payload.lastName,
+	email: payload.email,
+	status: payload.status
+}
+---
+if(!isEmpty(editableIdentifiers))
+	editableIdentifiers filterObject !isEmpty($)
+	pluck "SET $$ = $"
+	joinBy ", "
+else ""]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<choice doc:name="No Update?" doc:id="0af6db14-c3cc-4fe3-8dcb-09b9b2c24451" >
+			<when expression="#[!isEmpty(vars.updateFragment)]">
+				<db:update doc:name="Update" doc:id="ddb40e8e-4f56-4dfa-a4a2-c282f7e199db">
+			<db:sql><![CDATA[#["UPDATE CUSTOMER SET #(vars.updateFragment) WHERE id = :id"]]]></db:sql>
+			<db:input-parameters><![CDATA[#[output application/java
+---
+{
+	id: vars.id
+}]]]></db:input-parameters>
+		</db:update>
+				<choice doc:name="Choice" doc:id="552d5c60-2715-455f-9d03-11a39b07d4c0" >
+					<when expression="#[payload.affectedRows &gt; 0]">
+						<ee:transform doc:name="200 Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  timestamp: "2024-11-15T10:05:00",
+  status: 404,
+  error: "Not Found",
+  message: "Customer with ID 'invalid-id' was not found."
+} as Object {encoding: "UTF-8", mediaType: "application/json"}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+					</when>
+					<otherwise >
+						<flow-ref doc:name="post:\customers:application\json:customer-api-config" doc:id="d69c05ff-9ab5-4d69-bb0e-a50a9ff9ad8b" name="post:\customers:application\json:customer-api-config"/>
+					</otherwise>
+				</choice>
+			</when>
+			<otherwise >
+				<logger level="INFO" doc:name="Logger" doc:id="368205f7-7d0d-40b5-9879-9cb516becd12" message="Nothing to update"/>
+			</otherwise>
+		</choice>
     </flow>
-
-    <sub-flow name="post-item-sub-flow" doc:id="sub-flow-post">
-        <set-variable variableName="itemId" value="#[uuid() as String]" doc:name="Generate UUID"/>
-        <ee:transform doc:name="Prepare Payload and Validate">
+    <flow name="delete:\customers\(id):customer-api-config">
+        <ee:transform doc:name="uri Param: id">
+            <ee:variables>
+                <ee:set-variable variableName="id">attributes.uriParams.'id'</ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+		<db:delete doc:name="Delete customer by Id" doc:id="19c19ad4-7857-4249-85da-aafd33046891" >
+			<db:sql ><![CDATA[DELETE FROM CUSTOEMR WHERE id = :id]]></db:sql>
+			<db:input-parameters ><![CDATA[#[output application/java 
+---
+{
+	id: vars.id
+}]]]></db:input-parameters>
+		</db:delete>
+		<ee:transform doc:name="204 Response">
             <ee:message>
-                <ee:set-payload><![CDATA[
-                    %dw 2.0
-                    output application/json
-                    // Simple validation: Ensure payload is a valid structure, otherwise fail with an expression error.
-                    ---
-                    if (payload is Object or payload is Array)
-                        {
-                            id: vars.itemId,
-                            data: payload
-                        }
-                    else
-                        fail("Invalid payload format. Must be a valid JSON object or array.")
-                ]]></ee:set-payload>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+payload]]></ee:set-payload>
             </ee:message>
         </ee:transform>
-        <file:write config-ref="File_Config" path="#[vars.itemId].json" doc:name="Write JSON File"/>
-        <set-payload value="#[output application/json --- { 'id': vars.itemId, 'message': 'Item created successfully' }]" doc:name="Set Response Payload"/>
-        <http:response-builder statusCode="201" doc:name="201 Created"/>
-    </sub-flow>
-    
-    <sub-flow name="get-all-items-sub-flow" doc:id="sub-flow-get-all">
-        <file:list config-ref="File_Config" path="/" doc:name="List All Files"/>
-        <ee:transform doc:name="Filter and Map File Names">
+    </flow>
+    <flow name="get:\customers:customer-api-config">
+		<ee:transform doc:name="whereCondition" doc:id="cdabda05-00b6-406c-8292-4ff82a32c1cf" >
+			<ee:message >
+			</ee:message>
+			<ee:variables >
+				<ee:set-variable variableName="whereCondition" ><![CDATA[%dw 2.0
+output application/java
+var q = attributes.queryParams
+var identifiers = {
+	email : q.email,
+	status: q.status
+}
+---
+if(!isEmpty(identifiers))
+	"where " ++ (attributes.queryParams pluck ":$($$)" joinBy ",")
+else ""]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<db:select doc:name="get customers" doc:id="79122412-ccb7-4c33-b72d-792c30e4fc25" config-ref="Database_Config">
+			<db:sql ><![CDATA[#["select id, first_name, last_name, email, phone, created_at, updated_at from customer $(vars.whereCondition) limit :limit"]]]></db:sql>
+			<db:input-parameters ><![CDATA[#[attributes.queryParams]]]></db:input-parameters>
+		</db:select>
+		<ee:transform doc:name="CustomerList" doc:id="34159547-284d-4562-ab68-962c0cae40cd" >
+			<ee:message >
+				<ee:set-payload ><![CDATA[%dw 2.0
+output application/json
+---
+payload]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+    </flow>
+    <flow name="get:\customers\(id):customer-api-config">
+        <ee:transform doc:name="uri Param: id">
+            <ee:variables>
+                <ee:set-variable variableName="id">attributes.uriParams.'id'</ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+        <db:select doc:name="Select customer by Id" doc:id="5fe05977-60b2-471d-9062-7371aba99fd5" config-ref="Database_Config">
+			<db:sql ><![CDATA[SELECT * FROM CUSTOMER WHERE ID = :id]]></db:sql>
+			<db:input-parameters ><![CDATA[#[output application/java
+---
+{
+	id: vars.id
+}]]]></db:input-parameters>
+		</db:select>
+		<choice doc:name="Customer Found?" doc:id="a90a6108-f986-43da-9039-c52be5a535e2" >
+			<when expression="#[!isEmpty(payload)]">
+				<ee:transform doc:name="Customer">
             <ee:message>
-                <ee:set-payload><![CDATA[
-                    %dw 2.0
-                    output application/java
-                    ---
-                    // Filter out directories and only keep .json files
-                    payload filter ($.path endsWith ".json") map $.path
-                ]]></ee:set-payload>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+payload]]></ee:set-payload>
             </ee:message>
         </ee:transform>
-        <parallel-foreach doc:name="Parallel Read Files">
-            <file:read config-ref="File_Config" path="#[payload]" doc:name="Read File Content" outputMimeType="application/json"/>
-            <ee:transform doc:name="Extract Data Property">
-                <ee:message>
-                    <ee:set-payload><![CDATA[
-                        %dw 2.0
-                        output application/json
-                        ---
-                        // Extract the 'data' part of the stored JSON object
-                        payload.data
-                    ]]></ee:set-payload>
-                </ee:message>
-            </ee:transform>
-        </parallel-foreach>
-        <ee:transform doc:name="Aggregate Results">
-            <ee:message>
-                <ee:set-payload><![CDATA[
-                    %dw 2.0
-                    output application/json
-                    ---
-                    // Combine all individual results from the parallel-for-each
-                    payload map $.payload
-                ]]></ee:set-payload>
-            </ee:message>
-        </ee:transform>
-        <http:response-builder statusCode="200" doc:name="200 OK"/>
-    </sub-flow>
-    
-    <sub-flow name="get-item-by-id-sub-flow" doc:id="sub-flow-get-id">
-        <file:read config-ref="File_Config" path="#[vars.id].json" doc:name="Read File by ID" outputMimeType="application/json"/>
-        <ee:transform doc:name="Extract Data Property">
-            <ee:message>
-                <ee:set-payload><![CDATA[
-                    %dw 2.0
-                    output application/json
-                    ---
-                    payload.data
-                ]]></ee:set-payload>
-            </ee:message>
-        </ee:transform>
-        <http:response-builder statusCode="200" doc:name="200 OK"/>
-    </sub-flow>
-
-    <sub-flow name="put-item-by-id-sub-flow" doc:id="sub-flow-put">
-        <try doc:name="Check Existence" transactional="false">
-            <file:read config-ref="File_Config" path="#[vars.id].json" doc:name="Check File Exists" outputMimeType="application/json" target="originalContent"/>
-            <error-handler>
-                <on-error-propagate type="FILE:NOT_FOUND"/>
-            </error-handler>
-        </try>
-        
-        <ee:transform doc:name="Prepare Payload and Validate">
-            <ee:message>
-                <ee:set-payload><![CDATA[
-                    %dw 2.0
-                    output application/json
-                    ---
-                    if (payload is Object or payload is Array)
-                        {
-                            id: vars.id,
-                            data: payload
-                        }
-                    else
-                        fail("Invalid payload format. Must be a valid JSON object or array.")
-                ]]></ee:set-payload>
-            </ee:message>
-        </ee:transform>
-        
-        <file:write config-ref="File_Config" path="#[vars.id].json" mode="OVERWRITE" doc:name="Overwrite File"/>
-        
-        <set-payload value="#[output application/json --- { 'id': vars.id, 'message': 'Item updated successfully' }]" doc:name="Set Response Payload"/>
-        <http:response-builder statusCode="200" doc:name="200 OK"/>
-    </sub-flow>
-
-    <sub-flow name="delete-item-by-id-sub-flow" doc:id="sub-flow-delete">
-        <file:delete config-ref="File_Config" path="#[vars.id].json" doc:name="Delete File"/>
-        <set-payload value="#[output application/json --- { 'id': vars.id, 'message': 'Item deleted successfully' }]" doc:name="Set Response Payload"/>
-        <http:response-builder statusCode="204" doc:name="204 No Content"/>
-    </sub-flow>
-
+			</when>
+			<otherwise >
+				<raise-error doc:name="APP:NOT_FOUND" doc:id="a8cf9760-5178-48e4-b7e2-16680a4039a2" type="APP:NOT_FOUND" description="Customer Not Found"/>
+			</otherwise>
+		</choice>
+    </flow>
+    <flow name="post:\customers:application\json:customer-api-config" doc:id="24aca68a-8624-4724-a83c-2121f6dd1e91">
+		<db:insert doc:name="Insert Customer" doc:id="d8b1e05f-90d2-4dc7-a7b8-c6ddf7639cf3" >
+			<db:sql ><![CDATA[INSERT INTO CUSTOMER (first_name, last_name, email, phone, status)
+            VALUES (
+               :firstName,
+			   :lastName,
+                :email,
+				:phone,
+                :status
+            );]]></db:sql>
+			<db:input-parameters ><![CDATA[#[payload]]]></db:input-parameters>
+		</db:insert>
+		<ee:transform doc:name="201 Response" doc:id="e484974f-b6de-4406-ba28-0056d5307213" >
+			<ee:message >
+				<ee:set-payload ><![CDATA[%dw 2.0
+output application/json
+---
+payload]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+    </flow>
 </mule>

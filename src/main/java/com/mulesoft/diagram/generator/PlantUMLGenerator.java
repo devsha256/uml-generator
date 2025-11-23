@@ -2,493 +2,446 @@ package com.mulesoft.diagram.generator;
 
 import com.mulesoft.diagram.parser.FlowGraph;
 import com.mulesoft.diagram.parser.FlowNode;
-import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.BufferedWriter;
 import java.io.FileWriter;
 import java.io.IOException;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.*;
+import java.util.stream.Collectors;
 
 /**
  * Generates PlantUML activity diagrams from MuleSoft flow graphs.
- * Supports flows, choices, error handlers, and various Mule components.
+ * Uses XSD metadata for intelligent diagram generation.
  */
 public class PlantUMLGenerator {
-    
+
     private static final Logger logger = LoggerFactory.getLogger(PlantUMLGenerator.class);
-    
+
     private StringBuilder plantUML;
     private Set<String> processedFlows;
     private int indentLevel;
     private static final String INDENT = "  ";
-    
+
+    // Component type categorization for styling
+    private static final Set<String> ROUTER_TYPES = Set.of("choice", "round-robin", "first-successful", "router");
+    private static final Set<String> SCOPE_TYPES = Set.of("async", "for-each", "try", "scatter-gather",
+            "parallel-foreach");
+    private static final Set<String> TRANSFORM_TYPES = Set.of("transform", "set-payload", "set-variable");
+    private static final Set<String> ERROR_TYPES = Set.of("error-handler", "on-error-continue", "on-error-propagate",
+            "raise-error");
+
     public PlantUMLGenerator() {
         this.plantUML = new StringBuilder();
         this.processedFlows = new HashSet<>();
         this.indentLevel = 0;
     }
-    
+
     /**
-     * Generates PlantUML diagram from flow graph starting at entry point.
-     * 
-     * @param flowGraph The flow graph to convert
-     * @return PlantUML text content
+     * Generate PlantUML diagram from flow graph
      */
     public String generate(FlowGraph flowGraph) {
         logger.info("Generating PlantUML diagram...");
-        
+
         plantUML = new StringBuilder();
         processedFlows = new HashSet<>();
         indentLevel = 0;
-        
-        // Start PlantUML diagram
+
         appendLine("@startuml");
         appendLine("");
-        
-        // Add styling
         addStyling();
-        
         appendLine("start");
         appendLine("");
-        
-        FlowNode entryPoint = flowGraph.getEntryPoint();
-        if (entryPoint != null) {
-            processFlow(entryPoint, flowGraph);
-        } else {
-            logger.warn("No entry point defined, generating diagram for all flows");
-            // Generate for all flows if no entry point
-            for (FlowNode flow : flowGraph.getFlows().values()) {
-                processFlow(flow, flowGraph);
-            }
-        }
-        
+
+        flowGraph.getEntryPoint().ifPresentOrElse(
+                entryPoint -> processNode(entryPoint, flowGraph),
+                () -> {
+                    logger.warn("No entry point defined, generating for all flows");
+                    flowGraph.getFlows().values().forEach(flow -> processNode(flow, flowGraph));
+                });
+
         appendLine("");
         appendLine("stop");
         appendLine("");
         appendLine("@enduml");
-        
+
         logger.info("PlantUML diagram generation complete");
-        
         return plantUML.toString();
     }
-    
+
     /**
-     * Adds styling to the PlantUML diagram.
+     * Add PlantUML styling
      */
     private void addStyling() {
         appendLine("skinparam activity {");
-        appendLine("  BackgroundColor<<Choice>> LightYellow");
+        appendLine("  BackgroundColor<<Router>> LightYellow");
         appendLine("  BackgroundColor<<Error>> LightCoral");
         appendLine("  BackgroundColor<<Transform>> LightBlue");
         appendLine("  BackgroundColor<<HTTP>> LightGreen");
+        appendLine("  BackgroundColor<<Scope>> LightCyan");
+        appendLine("  BackgroundColor<<Database>> LightSalmon");
         appendLine("  BorderColor Black");
         appendLine("  FontName Arial");
         appendLine("}");
         appendLine("");
-        appendLine("skinparam note {");
-        appendLine("  BackgroundColor LightGray");
-        appendLine("  BorderColor Black");
-        appendLine("}");
-        appendLine("");
     }
-    
+
     /**
-     * Processes a flow node and its children recursively.
+     * Process a node dynamically based on its type
      */
-    private void processFlow(FlowNode node, FlowGraph flowGraph) {
-        if (node == null) {
+    private void processNode(FlowNode node, FlowGraph flowGraph) {
+        if (node == null)
+            return;
+
+        String elementType = node.getElementType();
+
+        // Handle flows and sub-flows
+        if (node.isFlow() || node.isSubFlow()) {
+            processFlowOrSubFlow(node, flowGraph);
             return;
         }
-        
-        String flowKey = node.getName() + "-" + node.getType();
-        
-        switch (node.getType()) {
-            case FLOW:
-            case SUB_FLOW:
-                processFlowOrSubFlow(node, flowGraph);
-                break;
-            case FLOW_REF:
-                processFlowRef(node, flowGraph);
-                break;
-            case CHOICE:
-                processChoice(node, flowGraph);
-                break;
-            case SET_PAYLOAD:
-                processSetPayload(node);
-                break;
-            case LOGGER:
-                processLogger(node);
-                break;
-            case TRANSFORM:
-                processTransform(node);
-                break;
-            case HTTP_LISTENER:
-                processHTTPListener(node);
-                break;
-            case HTTP_REQUEST:
-                processHTTPRequest(node);
-                break;
-            case ERROR_HANDLER:
-                processErrorHandler(node, flowGraph);
-                break;
-            case FOR_EACH:
-                processForEach(node, flowGraph);
-                break;
-            case SCATTER_GATHER:
-                processScatterGather(node, flowGraph);
-                break;
-            case ASYNC:
-                processAsync(node, flowGraph);
-                break;
-            case TRY:
-                processTry(node, flowGraph);
-                break;
-            default:
-                processGenericComponent(node);
-                break;
+
+        // Handle specific component types
+        if ("flow-ref".equals(elementType)) {
+            processFlowRef(node, flowGraph);
+        } else if (node.isChoice() || "when".equals(elementType) || "otherwise".equals(elementType)) {
+            processChoice(node, flowGraph);
+        } else if (node.isErrorHandler()) {
+            processErrorHandler(node, flowGraph);
+        } else if (node.isScope()) {
+            processScope(node, flowGraph);
+        } else if ("listener".equals(elementType) || "request".equals(elementType)) {
+            processHTTPComponent(node);
+        } else if ("transform".equals(elementType)) {
+            processTransform(node, flowGraph);
+        } else {
+            processGenericComponent(node, flowGraph);
         }
     }
-    
+
     /**
-     * Processes a flow or sub-flow.
+     * Process transform component (ee:transform)
+     * Aggregates payload and variable setting into a single step
+     */
+    private void processTransform(FlowNode node, FlowGraph flowGraph) {
+        logger.debug("Processing transform component");
+
+        String label = node.getDisplayName();
+        appendLine(":" + escapeString(label) + " <<Transform>>;");
+
+        StringBuilder noteContent = new StringBuilder();
+
+        for (FlowNode child : node.getChildren()) {
+            if ("message".equals(child.getElementType())) {
+                for (FlowNode grandChild : child.getChildren()) {
+                    if ("set-payload".equals(grandChild.getElementType())) {
+                        noteContent.append("Set Payload\\n");
+                    }
+                }
+            } else if ("variables".equals(child.getElementType())) {
+                for (FlowNode grandChild : child.getChildren()) {
+                    if ("set-variable".equals(grandChild.getElementType())) {
+                        String varName = grandChild.getAttribute("variableName");
+                        noteContent.append("Set Variable: ").append(varName != null ? varName : "").append("\\n");
+                    }
+                }
+            }
+        }
+
+        if (noteContent.length() > 0) {
+            appendLine("note right");
+            appendLine(noteContent.toString().trim());
+            appendLine("end note");
+        }
+    }
+
+    /**
+     * Process flow or sub-flow with partition
      */
     private void processFlowOrSubFlow(FlowNode node, FlowGraph flowGraph) {
-        String flowName = node.getName();
-        
-        // Prevent infinite loops from circular references
+        String flowName = node.getAttribute("name");
+
         if (processedFlows.contains(flowName)) {
-            appendLine("note right: Flow '" + flowName + "' already processed (circular reference)");
+            appendLine("note right: Flow '" + escapeString(flowName) + "' (circular reference)");
             return;
         }
-        
+
         processedFlows.add(flowName);
-        
-        logger.debug("Processing flow: {}", flowName);
-        
-        // Add flow header
-        if (node.getType() == FlowNode.NodeType.FLOW) {
-            appendLine("partition \"" + escapeString(flowName) + "\" {");
-        } else {
-            appendLine("partition \"" + escapeString(flowName) + " (Sub-flow)\" {");
-        }
-        
+        logger.debug("Processing {}: {}", node.isFlow() ? "flow" : "sub-flow", flowName);
+
+        String partitionLabel = node.isFlow() ? flowName : flowName + " (Sub-flow)";
+        appendLine("partition \"" + escapeString(partitionLabel) + "\" {");
         indentLevel++;
-        
-        // Process all children
-        for (FlowNode child : node.getChildren()) {
-            processFlow(child, flowGraph);
-        }
-        
+
+        node.getChildren().forEach(child -> processNode(child, flowGraph));
+
         indentLevel--;
         appendLine("}");
         appendLine("");
     }
-    
+
     /**
-     * Processes a flow-ref (call to another flow).
+     * Process flow-ref
      */
     private void processFlowRef(FlowNode node, FlowGraph flowGraph) {
-        String targetFlowName = node.getTargetFlowRef();
-        
+        String targetFlowName = node.getAttribute("name");
         logger.debug("Processing flow-ref: {}", targetFlowName);
-        
-        appendLine(":" + escapeString(node.getDocName()) + ";");
-        
-        // Find and process the referenced flow
-        FlowNode targetFlow = flowGraph.getFlowOrSubFlow(targetFlowName);
-        if (targetFlow != null && !processedFlows.contains(targetFlowName)) {
-            appendLine("");
-            processFlow(targetFlow, flowGraph);
-        } else if (targetFlow == null) {
-            appendLine("note right: Referenced flow '" + targetFlowName + "' not found");
-        }
+
+        appendLine(":" + escapeString(node.getDisplayName()) + ";");
+
+        flowGraph.getFlowOrSubFlow(targetFlowName).ifPresentOrElse(
+                targetFlow -> {
+                    if (!processedFlows.contains(targetFlowName)) {
+                        appendLine("");
+                        processNode(targetFlow, flowGraph);
+                    }
+                },
+                () -> appendLine("note right: Referenced flow '" + targetFlowName + "' not found"));
     }
-    
+
     /**
-     * Processes a choice router.
+     * Process choice router dynamically
      */
     private void processChoice(FlowNode node, FlowGraph flowGraph) {
         logger.debug("Processing choice router");
-        
-        appendLine(":" + escapeString(node.getDocName()) + " <<Choice>>;");
-        
+
+        appendLine(":" + escapeString(node.getDisplayName()) + " <<Router>>;");
+
+        List<FlowNode> whenNodes = node.getChildren().stream()
+                .filter(child -> "when".equals(child.getElementType()))
+                .collect(Collectors.toList());
+
+        Optional<FlowNode> otherwiseNode = node.getChildren().stream()
+                .filter(child -> "otherwise".equals(child.getElementType()))
+                .findFirst();
+
         boolean firstBranch = true;
-        FlowNode otherwiseNode = null;
-        
-        // Process when conditions
-        for (FlowNode child : node.getChildren()) {
-            if (child.getType() == FlowNode.NodeType.WHEN) {
-                if (firstBranch) {
-                    String condition = child.getExpression() != null ? 
-                            truncateExpression(child.getExpression()) : "condition";
-                    appendLine("if (" + escapeString(condition) + "?) then (yes)");
-                    firstBranch = false;
-                } else {
-                    String condition = child.getExpression() != null ? 
-                            truncateExpression(child.getExpression()) : "condition";
-                    appendLine("elseif (" + escapeString(condition) + "?) then (yes)");
-                }
-                
-                indentLevel++;
-                for (FlowNode whenChild : child.getChildren()) {
-                    processFlow(whenChild, flowGraph);
-                }
-                indentLevel--;
-                
-            } else if (child.getType() == FlowNode.NodeType.OTHERWISE) {
-                otherwiseNode = child;
+        for (FlowNode whenNode : whenNodes) {
+            String condition = whenNode.getAttribute("expression");
+            String label = condition != null ? truncateExpression(condition) : "condition";
+
+            if (firstBranch) {
+                appendLine("if (" + escapeString(label) + "?) then (yes)");
+                firstBranch = false;
+            } else {
+                appendLine("elseif (" + escapeString(label) + "?) then (yes)");
             }
-        }
-        
-        // Process otherwise
-        if (otherwiseNode != null) {
-            appendLine("else (no)");
+
             indentLevel++;
-            for (FlowNode otherwiseChild : otherwiseNode.getChildren()) {
-                processFlow(otherwiseChild, flowGraph);
-            }
-            indentLevel--;
-        } else {
-            appendLine("else (no)");
-            indentLevel++;
-            appendLine(":No action;");
+            whenNode.getChildren().forEach(child -> processNode(child, flowGraph));
             indentLevel--;
         }
-        
+
+        otherwiseNode.ifPresentOrElse(
+                otherwise -> {
+                    appendLine("else (no)");
+                    indentLevel++;
+                    otherwise.getChildren().forEach(child -> processNode(child, flowGraph));
+                    indentLevel--;
+                },
+                () -> {
+                    appendLine("else (no)");
+                    indentLevel++;
+                    appendLine(":No action;");
+                    indentLevel--;
+                });
+
         appendLine("endif");
         appendLine("");
     }
-    
+
     /**
-     * Processes a set-payload component.
-     */
-    private void processSetPayload(FlowNode node) {
-        logger.debug("Processing set-payload");
-        
-        String label = node.getDocName();
-        if (node.getExpression() != null) {
-            label += "\\n" + truncateExpression(node.getExpression());
-        }
-        
-        appendLine(":" + escapeString(label) + ";");
-    }
-    
-    /**
-     * Processes a logger component.
-     */
-    private void processLogger(FlowNode node) {
-        logger.debug("Processing logger");
-        
-        String label = node.getDocName();
-        if (node.getExpression() != null) {
-            label += "\\n" + truncateExpression(node.getExpression());
-        }
-        
-        appendLine(":" + escapeString(label) + ";");
-    }
-    
-    /**
-     * Processes a transform component.
-     */
-    private void processTransform(FlowNode node) {
-        logger.debug("Processing transform");
-        
-        appendLine(":" + escapeString(node.getDocName()) + " <<Transform>>;");
-    }
-    
-    /**
-     * Processes an HTTP listener.
-     */
-    private void processHTTPListener(FlowNode node) {
-        logger.debug("Processing HTTP listener");
-        
-        String label = node.getDocName();
-        if (node.getExpression() != null) {
-            label += "\\n" + node.getExpression();
-        }
-        
-        appendLine(":" + escapeString(label) + " <<HTTP>>;");
-    }
-    
-    /**
-     * Processes an HTTP request.
-     */
-    private void processHTTPRequest(FlowNode node) {
-        logger.debug("Processing HTTP request");
-        
-        String label = node.getDocName();
-        if (node.getExpression() != null) {
-            label += "\\n" + node.getExpression();
-        }
-        
-        appendLine(":" + escapeString(label) + " <<HTTP>>;");
-    }
-    
-    /**
-     * Processes an error handler.
+     * Process error handlers
      */
     private void processErrorHandler(FlowNode node, FlowGraph flowGraph) {
         logger.debug("Processing error handler");
-        
-        appendLine("note right: Error Handler");
-        
-        for (FlowNode errorChild : node.getChildren()) {
-            if (errorChild.getType() == FlowNode.NodeType.ON_ERROR_CONTINUE) {
-                appendLine("floating note left: On Error Continue\\n" + 
-                        (errorChild.getExpression() != null ? errorChild.getExpression() : "ANY"));
-            } else if (errorChild.getType() == FlowNode.NodeType.ON_ERROR_PROPAGATE) {
-                appendLine("floating note left: On Error Propagate\\n" + 
-                        (errorChild.getExpression() != null ? errorChild.getExpression() : "ANY"));
-            }
-            
-            for (FlowNode handler : errorChild.getChildren()) {
-                processFlow(handler, flowGraph);
-            }
-        }
-    }
-    
-    /**
-     * Processes a for-each scope.
-     */
-    private void processForEach(FlowNode node, FlowGraph flowGraph) {
-        logger.debug("Processing for-each");
-        
-        String label = "For Each";
-        if (node.getExpression() != null) {
-            label += "\\n" + truncateExpression(node.getExpression());
-        }
-        
-        appendLine(":" + escapeString(label) + ";");
-        appendLine("repeat");
-        
+
+        appendLine("partition \"" + escapeString(node.getDisplayName()) + "\" {");
         indentLevel++;
-        for (FlowNode child : node.getChildren()) {
-            processFlow(child, flowGraph);
-        }
-        indentLevel--;
-        
-        appendLine("repeat while (more items?)");
-    }
-    
-    /**
-     * Processes a scatter-gather.
-     */
-    private void processScatterGather(FlowNode node, FlowGraph flowGraph) {
-        logger.debug("Processing scatter-gather");
-        
-        appendLine(":" + escapeString(node.getDocName()) + ";");
-        appendLine("fork");
-        
-        indentLevel++;
-        boolean firstRoute = true;
-        for (FlowNode child : node.getChildren()) {
-            if (!firstRoute) {
-                appendLine("fork again");
+
+        node.getChildren().forEach(errorChild -> {
+            String errorType = errorChild.getAttribute("type");
+            String label = errorChild.getDisplayName();
+            if (errorType != null) {
+                label += "\\n[" + errorType + "]";
             }
-            processFlow(child, flowGraph);
-            firstRoute = false;
-        }
+
+            appendLine("partition \"" + escapeString(label) + "\" {");
+            indentLevel++;
+            errorChild.getChildren().forEach(handler -> processNode(handler, flowGraph));
+            indentLevel--;
+            appendLine("}");
+        });
+
         indentLevel--;
-        
-        appendLine("end fork");
+        appendLine("}");
     }
-    
+
     /**
-     * Processes an async scope.
+     * Process scope components (async, for-each, try, etc.)
      */
-    private void processAsync(FlowNode node, FlowGraph flowGraph) {
-        logger.debug("Processing async");
-        
-        appendLine(":" + escapeString(node.getDocName()) + ";");
-        appendLine("fork");
-        
-        indentLevel++;
-        appendLine(":Async Processing;");
-        for (FlowNode child : node.getChildren()) {
-            processFlow(child, flowGraph);
+    private void processScope(FlowNode node, FlowGraph flowGraph) {
+        logger.debug("Processing scope: {}", node.getElementType());
+
+        String elementType = node.getElementType();
+
+        if ("for-each".equals(elementType) || "parallel-foreach".equals(elementType)) {
+            appendLine(":" + escapeString(node.getDisplayName()) + " <<Scope>>;");
+            appendLine("repeat");
+            indentLevel++;
+            node.getChildren().forEach(child -> processNode(child, flowGraph));
+            indentLevel--;
+            appendLine("repeat while (more items?)");
+        } else if ("scatter-gather".equals(elementType)) {
+            appendLine(":" + escapeString(node.getDisplayName()) + " <<Scope>>;");
+            appendLine("fork");
+            indentLevel++;
+            boolean firstRoute = true;
+            for (FlowNode child : node.getChildren()) {
+                if (!firstRoute)
+                    appendLine("fork again");
+                processNode(child, flowGraph);
+                firstRoute = false;
+            }
+            indentLevel--;
+            appendLine("end fork");
+        } else {
+            // Generic scope (async, try, etc.)
+            appendLine("partition \"" + escapeString(node.getDisplayName()) + "\" {");
+            indentLevel++;
+            node.getChildren().forEach(child -> processNode(child, flowGraph));
+            indentLevel--;
+            appendLine("}");
         }
-        indentLevel--;
-        
-        appendLine("end fork");
     }
-    
+
     /**
-     * Processes a try scope.
+     * Process HTTP components
      */
-    private void processTry(FlowNode node, FlowGraph flowGraph) {
-        logger.debug("Processing try");
-        
-        appendLine(":" + escapeString(node.getDocName()) + ";");
-        
-        for (FlowNode child : node.getChildren()) {
-            processFlow(child, flowGraph);
+    private void processHTTPComponent(FlowNode node) {
+        logger.debug("Processing HTTP component: {}", node.getElementType());
+
+        String path = node.getAttribute("path");
+        String method = node.getAttribute("method");
+        String label = node.getDisplayName();
+
+        if (path != null || method != null) {
+            label += "\\n" + (method != null ? method + " " : "") + (path != null ? path : "");
         }
+
+        appendLine(":" + escapeString(label) + " <<HTTP>>;");
     }
-    
+
     /**
-     * Processes a generic component.
+     * Process generic component using XSD metadata
      */
-    private void processGenericComponent(FlowNode node) {
-        logger.debug("Processing generic component: {}", node.getName());
-        
-        appendLine(":" + escapeString(node.getDocName()) + ";");
+    private void processGenericComponent(FlowNode node, FlowGraph flowGraph) {
+        String elementType = node.getElementType();
+        logger.debug("Processing generic component: {}", elementType);
+
+        // Determine stereotype based on element type
+        String stereotype = determineStereotype(node);
+        String label = node.getDisplayName();
+
+        // Add additional context if available
+        String expression = node.getAttribute("expression");
+        String value = node.getAttribute("value");
+        String message = node.getAttribute("message");
+
+        if (expression != null) {
+            label += "\\n" + truncateExpression(expression);
+        } else if (value != null) {
+            label += "\\n" + truncateExpression(value);
+        } else if (message != null) {
+            label += "\\n" + truncateExpression(message);
+        }
+
+        if (stereotype != null) {
+            appendLine(":" + escapeString(label) + " <<" + stereotype + ">>;");
+        } else {
+            appendLine(":" + escapeString(label) + ";");
+        }
+
+        // Process children
+        node.getChildren().forEach(child -> processNode(child, flowGraph));
     }
-    
+
     /**
-     * Appends a line with proper indentation.
+     * Determine stereotype for component based on type
+     */
+    private String determineStereotype(FlowNode node) {
+        String elementType = node.getElementType();
+        String namespace = node.getNamespace();
+
+        if (ROUTER_TYPES.contains(elementType))
+            return "Router";
+        if (SCOPE_TYPES.contains(elementType))
+            return "Scope";
+        if (TRANSFORM_TYPES.contains(elementType))
+            return "Transform";
+        if (ERROR_TYPES.contains(elementType))
+            return "Error";
+
+        if (namespace != null) {
+            if (namespace.contains("/http"))
+                return "HTTP";
+            if (namespace.contains("/db"))
+                return "Database";
+            if (namespace.contains("/file"))
+                return "File";
+            if (namespace.contains("/ee/"))
+                return "Transform";
+            if (namespace.contains("/apikit"))
+                return "Router";
+            if (namespace.contains("/jms"))
+                return "JMS";
+            if (namespace.contains("/vm"))
+                return "VM";
+        }
+
+        return null;
+    }
+
+    /**
+     * Append line with indentation
      */
     private void appendLine(String line) {
-        for (int i = 0; i < indentLevel; i++) {
-            plantUML.append(INDENT);
-        }
-        plantUML.append(line).append("\n");
+        plantUML.append(INDENT.repeat(indentLevel)).append(line).append("\n");
     }
-    
+
     /**
-     * Escapes special characters for PlantUML.
+     * Escape special characters for PlantUML
      */
     private String escapeString(String str) {
-        if (str == null) {
+        if (str == null)
             return "";
-        }
         return str.replace("\"", "'")
-                  .replace("\n", "\\n")
-                  .replace("\r", "");
+                .replace("\n", "\\n")
+                .replace("\r", "");
     }
-    
+
     /**
-     * Truncates long expressions for readability.
+     * Truncate long expressions
      */
     private String truncateExpression(String expression) {
-        if (expression == null) {
+        if (expression == null)
             return "";
-        }
-        
         int maxLength = 50;
         if (expression.length() > maxLength) {
             return expression.substring(0, maxLength) + "...";
         }
-        
         return expression;
     }
-    
+
     /**
-     * Writes the PlantUML content to a file.
-     * 
-     * @param outputPath Path to output file
-     * @param content PlantUML content
-     * @throws IOException if file cannot be written
+     * Write PlantUML to file
      */
     public void writeToFile(String outputPath, String content) throws IOException {
         logger.info("Writing PlantUML to file: {}", outputPath);
-        
         try (BufferedWriter writer = new BufferedWriter(new FileWriter(outputPath))) {
             writer.write(content);
         }
-        
         logger.info("PlantUML file written successfully");
     }
 }
